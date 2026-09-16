@@ -170,6 +170,7 @@ export default class ExcalidrawPlugin extends Plugin {
   private viewMigrationHandoffManager: ViewMigrationHandoffManager;
   private viewMigrationPersistenceHandoffManager: ViewMigrationPersistenceHandoffManager;
   public stencilLibraryManager: StencilLibraryManager;
+  private renderCacheStatusEl: HTMLElement | null = null;
   public eaInstances = new WeakArray<ExcalidrawAutomate>();
   public fourthFontLoaded: boolean = false;
   public excalidrawConfig: ExcalidrawConfig;
@@ -413,6 +414,50 @@ export default class ExcalidrawPlugin extends Plugin {
     this.settingsReady = true;
   }
 
+  /**
+   * Reports the renderer's cache state in the status bar while an Excalidraw
+   * view is active: how much of the whole-drawing overview is built, how many
+   * full-resolution tiles are held, and how much of the current view is drawn
+   * from them rather than from the overview.
+   */
+  private setupRenderCacheStatus() {
+    this.renderCacheStatusEl = this.addStatusBarItem();
+    this.renderCacheStatusEl.addClass("excalidraw-render-cache-status");
+    this.registerInterval(
+      window.setInterval(() => this.updateRenderCacheStatus(), 500),
+    );
+  }
+
+  private updateRenderCacheStatus() {
+    const statusEl = this.renderCacheStatusEl;
+    if (!statusEl) {
+      return;
+    }
+    const view = this.app.workspace.getActiveViewOfType(ExcalidrawView);
+    const viewWindow = view?.containerEl?.ownerDocument?.defaultView as any;
+    const cache = viewWindow?.__exRenderStats?.cache;
+    if (!view || !cache) {
+      statusEl.setText("");
+      statusEl.ariaLabel = null;
+      return;
+    }
+
+    const overview =
+      cache.overview === "ready"
+        ? "overview ready"
+        : cache.overview === "building"
+        ? `overview ${cache.overviewPercent}%`
+        : "overview off";
+
+    statusEl.setText(
+      `🖌 ${overview} · ${cache.tiles} tiles · ${cache.sharpPercent}% sharp`,
+    );
+    statusEl.ariaLabel = `Excalidraw render cache
+Overview: ${cache.overviewPercent}% built, ${cache.overviewMegabytes}MB
+Tiles: ${cache.tiles} at ${cache.tileMegabytes}MB
+Current view drawn ${cache.sharpPercent}% from full-resolution tiles`;
+  }
+
   private async onloadOnLayoutReady() {
     this.loadTimestamp = Date.now();
     this.startupTimer.reset(this.loadTimestamp);
@@ -432,6 +477,7 @@ export default class ExcalidrawPlugin extends Plugin {
     this.monkeyPatchManager = new MonkeyPatchManager(this);
     this.commandManager = new CommandManager(this);
     this.stencilLibraryManager = new StencilLibraryManager(this);
+    this.setupRenderCacheStatus();
 
     try {
       initCompressionWorker();
