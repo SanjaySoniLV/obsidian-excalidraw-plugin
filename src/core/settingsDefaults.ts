@@ -117,6 +117,9 @@ export interface ExcalidrawSettings {
   zoomStep: number; // % increment per zoom action (e.g. mouse wheel)
   zoomMin: number; // minimum zoom percentage
   zoomMax: number; // maximum zoom percentage
+  renderCacheSettleMs: number; // quiet time before a pan/zoom frame is redrawn sharply
+  renderCacheOverviewMegapixels: number; // resolution of the pan/zoom cache
+  renderCacheFullRenderMs: number; // predicted frame cost below which the cache is bypassed
   openInAdjacentPane: boolean;
   showSecondOrderLinks: boolean;
   focusOnFileTab: boolean;
@@ -565,6 +568,9 @@ export const DEFAULT_SETTINGS: ExcalidrawSettings = {
   zoomStep: 0.05,
   zoomMin: 0.1,
   zoomMax: 30,
+  renderCacheSettleMs: 120,
+  renderCacheOverviewMegapixels: 12,
+  renderCacheFullRenderMs: 8,
   linkPrefix: "",
   urlPrefix: "",
   parseTODO: false,

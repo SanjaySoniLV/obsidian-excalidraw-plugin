@@ -1,4 +1,8 @@
 import { ExcalidrawExtrasGateway } from "../utils/ExcalidrawExtrasGateway";
+import { ExcalidrawLib } from "../types/excalidrawLib";
+
+// Assigned at bundle scope by rollup's intro and populated by PackageManager.
+declare let excalidrawLib: typeof ExcalidrawLib;
 import {
   TFile,
   Plugin,
@@ -415,6 +419,28 @@ export default class ExcalidrawPlugin extends Plugin {
   }
 
   /**
+   * Pushes the render-cache settings into the renderer.
+   *
+   * The renderer reads every one of these at the point of use, so this can be
+   * called at any time; changing the overview's pixel budget discards the
+   * cache, since its resolution is fixed when it is built.
+   *
+   * Safe before Excalidraw has loaded -- the defaults compiled into the
+   * renderer match the setting defaults, so a missed call changes nothing.
+   */
+  public applyRenderCacheTuning() {
+    const tuning = excalidrawLib?.renderCacheTuning;
+    if (!tuning) {
+      return;
+    }
+    const settings = this.settings;
+    tuning.settleMs = settings.renderCacheSettleMs;
+    tuning.overviewPixelBudget =
+      settings.renderCacheOverviewMegapixels * 1_000_000;
+    tuning.fullRenderFastEnoughMs = settings.renderCacheFullRenderMs;
+  }
+
+  /**
    * Reports the renderer's cache state in the status bar while an Excalidraw
    * view is active: how much of the whole-drawing overview is built, how many
    * full-resolution tiles are held, and how much of the current view is drawn
@@ -478,6 +504,8 @@ Full render costs ${cache.fullRenderCostMs}ms on this drawing`;
     this.commandManager = new CommandManager(this);
     this.stencilLibraryManager = new StencilLibraryManager(this);
     this.setupRenderCacheStatus();
+    // After PackageManager, which is what loads Excalidraw.
+    this.applyRenderCacheTuning();
 
     try {
       initCompressionWorker();

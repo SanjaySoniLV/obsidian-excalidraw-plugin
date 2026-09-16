@@ -3093,6 +3093,45 @@ export class ExcalidrawSettingTab extends PluginSettingTab {
           scale: 100,
         },
       },
+      {
+        name: t("RENDER_CACHE_SETTLE_NAME"),
+        desc: fragWithHTML(t("RENDER_CACHE_SETTLE_DESC")),
+        aliases: ["pan smoothness", "render cache", "settle", "stutter"],
+        control: {
+          type: "slider",
+          key: "renderCacheSettleMs",
+          min: 60,
+          max: 2000,
+          step: 20,
+          after: () => this.plugin.applyRenderCacheTuning(),
+        },
+      },
+      {
+        name: t("RENDER_CACHE_RESOLUTION_NAME"),
+        desc: fragWithHTML(t("RENDER_CACHE_RESOLUTION_DESC")),
+        aliases: ["render cache", "pan resolution", "blurry panning", "memory"],
+        control: {
+          type: "slider",
+          key: "renderCacheOverviewMegapixels",
+          min: 2,
+          max: 48,
+          step: 2,
+          after: () => this.plugin.applyRenderCacheTuning(),
+        },
+      },
+      {
+        name: t("RENDER_CACHE_FULL_RENDER_NAME"),
+        desc: fragWithHTML(t("RENDER_CACHE_FULL_RENDER_DESC")),
+        aliases: ["render cache", "sharpness", "smoothness"],
+        control: {
+          type: "slider",
+          key: "renderCacheFullRenderMs",
+          min: 0,
+          max: 30,
+          step: 1,
+          after: () => this.plugin.applyRenderCacheTuning(),
+        },
+      },
     ];
   }
 

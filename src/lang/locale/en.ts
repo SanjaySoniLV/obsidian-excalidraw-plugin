@@ -904,6 +904,15 @@ export default {
   ZOOM_MAX_NAME: "Maximum zoom",
   ZOOM_MAX_DESC:
     "Upper zoom limit. Default: 3000%. Usually no need to change; included for completeness.",
+  RENDER_CACHE_SETTLE_NAME: "Sharpen delay after panning",
+  RENDER_CACHE_SETTLE_DESC:
+    "How long the view must sit still before the low-resolution pan/zoom image is replaced by a sharp one. Raise it if you pan by lifting your finger and putting it back down: the sharp redraw is the expensive part, and a short delay lets it land in the gap between strokes of a pan, which arrives as a stutter when you move again. Lower it to see detail sooner. Default: 120ms.",
+  RENDER_CACHE_RESOLUTION_NAME: "Pan and zoom image resolution",
+  RENDER_CACHE_RESOLUTION_DESC:
+    "Memory budget for the cached copy of the whole drawing that panning and zooming are drawn from. This is the resolution of a moving frame, so raising it makes panning look sharper at the cost of memory (roughly 4MB per megapixel). It is the budget for the entire drawing, so a physically larger drawing gets proportionally less detail. Changing this rebuilds the cache. Default: 12 megapixels, about 48MB.",
+  RENDER_CACHE_FULL_RENDER_NAME: "Always draw sharply below",
+  RENDER_CACHE_FULL_RENDER_DESC:
+    "When a frame is predicted to cost less than this, it is drawn sharply instead of from the cache, since a cheap frame needs no help. Raise it to prefer sharpness on middling drawings, lower it to prefer smoothness. Set to 0 to always use the cache while moving. Default: 8ms.",
   PEN_HEAD: "Pen",
   PEN_DESC:
     "Configure automatic pen mode, touch gestures, the eraser, and the freedraw crosshair.",
