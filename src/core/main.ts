@@ -450,12 +450,12 @@ export default class ExcalidrawPlugin extends Plugin {
         : "overview off";
 
     statusEl.setText(
-      `🖌 ${overview} · ${cache.tiles} tiles · ${cache.sharpPercent}% sharp`,
+      `🖌 ${overview} · ${cache.coveragePercent}% covered · ${cache.fullRenderCostMs}ms`,
     );
     statusEl.ariaLabel = `Excalidraw render cache
 Overview: ${cache.overviewPercent}% built, ${cache.overviewMegabytes}MB
-Tiles: ${cache.tiles} at ${cache.tileMegabytes}MB
-Current view drawn ${cache.sharpPercent}% from full-resolution tiles`;
+Last moving frame drawn ${cache.coveragePercent}% from the overview
+Full render costs ${cache.fullRenderCostMs}ms on this drawing`;
   }
 
   private async onloadOnLayoutReady() {
