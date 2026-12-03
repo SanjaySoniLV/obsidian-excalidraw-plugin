@@ -99,6 +99,11 @@ interface SaveRequest {
   bypassSameFileEditGuard: boolean;
   sideEffectPolicy: Readonly<SaveSideEffectPolicy>;
   revision: number;
+  /** File the request was made for. A request must never run against a
+   * different file that was opened in the same view while it waited. */
+  filePath: string | null;
+  /** Save-target generation the request was made for. */
+  targetGeneration: number;
 }
 
 /**
@@ -140,10 +145,7 @@ export class ViewSaveCoordinator {
 
   /** Whether persistence must wait for save, synchronization, or autosave work. */
   public get isBusy(): boolean {
-    return (
-      this.isSaveOrSynchronizationInProgress ||
-      this.autosaveInProgress
-    );
+    return this.isSaveOrSynchronizationInProgress || this.autosaveInProgress;
   }
 
   private get isSaveOrSynchronizationInProgress(): boolean {
@@ -157,9 +159,15 @@ export class ViewSaveCoordinator {
     if (this.isSaveOrSynchronizationInProgress) {
       return { status: "skipped" };
     }
+    if (!this.isRequestForCurrentTarget(request)) {
+      // The view switched to another file after this request was queued.
+      // Running it now would serialize whatever the view currently shows
+      // and write it into the newly opened file.
+      return { status: "skipped" };
+    }
     const operation: SaveOperationContext = {
       producerId: this.view.id,
-      targetGeneration: this.targetGeneration,
+      targetGeneration: request.targetGeneration,
       operationId: this.nextSaveOperationId++,
       requestedRevision: request.revision,
     };
@@ -189,6 +197,7 @@ export class ViewSaveCoordinator {
       bypassSameFileEditGuard,
       sideEffectPolicy: DIRECT_SAVE_SIDE_EFFECT_POLICY,
       revision: this.currentRevision,
+      ...this.currentTarget(),
     });
   }
 
@@ -219,10 +228,45 @@ export class ViewSaveCoordinator {
     return trackedLoop;
   }
 
+  /** Stamps a request with the file and generation it is being made for. */
+  private currentTarget(): Pick<SaveRequest, "filePath" | "targetGeneration"> {
+    return {
+      filePath: this.view.file?.path ?? null,
+      targetGeneration: this.targetGeneration,
+    };
+  }
+
+  private isRequestForCurrentTarget(request: SaveRequest): boolean {
+    return (
+      request.filePath !== null &&
+      request.filePath === this.view.file?.path &&
+      request.targetGeneration === this.targetGeneration
+    );
+  }
+
+  /** Whether a save that began for `filePath`/`targetGeneration` may still
+   * write through the view's current file. */
+  public isSaveTargetCurrent(
+    filePath: string,
+    targetGeneration: number,
+  ): boolean {
+    return (
+      this.view.file?.path === filePath &&
+      this.targetGeneration === targetGeneration
+    );
+  }
+
   private mergeSaveRequests(
     current: SaveRequest,
     incoming: SaveRequest,
   ): SaveRequest {
+    if (
+      current.filePath !== incoming.filePath ||
+      current.targetGeneration !== incoming.targetGeneration
+    ) {
+      // Never merge work for two different files: the older one is stale.
+      return incoming;
+    }
     const selected =
       current.forcePersistence && !incoming.forcePersistence
         ? current
@@ -238,6 +282,8 @@ export class ViewSaveCoordinator {
           incoming.sideEffectPolicy.triggerAutoexport,
       },
       revision: Math.max(current.revision, incoming.revision),
+      filePath: incoming.filePath,
+      targetGeneration: incoming.targetGeneration,
     };
   }
 
@@ -308,6 +354,7 @@ export class ViewSaveCoordinator {
       bypassSameFileEditGuard: false,
       sideEffectPolicy: DIRECT_SAVE_SIDE_EFFECT_POLICY,
       revision: this.currentRevision,
+      ...this.currentTarget(),
     };
     this.pendingSaveRequest = this.pendingSaveRequest
       ? this.mergeSaveRequests(this.pendingSaveRequest, request)
@@ -371,6 +418,7 @@ export class ViewSaveCoordinator {
           triggerAutoexport: policy.triggerAutoexport,
         },
         revision: this.currentRevision,
+        ...this.currentTarget(),
       });
       if (
         this.view.semaphores.windowMigrating ||
@@ -460,6 +508,7 @@ export class ViewSaveCoordinator {
       bypassSameFileEditGuard: true,
       sideEffectPolicy: DIRECT_SAVE_SIDE_EFFECT_POLICY,
       revision: this.currentRevision,
+      ...this.currentTarget(),
     });
   }
 
@@ -502,9 +551,19 @@ export class ViewSaveCoordinator {
           if (this.view.excalidrawAPI) {
             this.autosaveInProgress = true;
             // Preserve the non-blocking save used to avoid lag on large files.
-            void this.dependencies
-              .requestSave()
-              .then(() => (this.autosaveInProgress = false));
+            void this.dependencies.requestSave().then(
+              () => (this.autosaveInProgress = false),
+              (error: unknown) => {
+                // Without this, one failed autosave left autosaveInProgress
+                // stuck at true and silently stopped all later autosaves.
+                this.autosaveInProgress = false;
+                errorlog({
+                  where: "ViewSaveCoordinator.setupAutosaveTimer",
+                  fn: "requestSave",
+                  error,
+                });
+              },
+            );
           }
           this.autosaveTimer = window.setTimeout(
             timer,

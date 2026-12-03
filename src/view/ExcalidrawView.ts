@@ -1082,6 +1082,37 @@ export default class ExcalidrawView
         return { status: "skipped" };
       }
 
+      // Pin the file this save is for. Every await below is a point where
+      // the user can switch this view to another drawing; from then on,
+      // `this.file`, `this.data`, `this.excalidrawData` and the scene in
+      // `excalidrawAPI` belong to the new drawing, and TextFileView.save()
+      // would write this save's text into it.
+      const targetFile = this.file;
+      const isTargetCurrent = () =>
+        this.file === targetFile &&
+        this.saveCoordinator.isSaveTargetCurrent(
+          targetFile.path,
+          operation.targetGeneration,
+        );
+      if (!isTargetCurrent()) {
+        return { status: "skipped" };
+      }
+      const abandonStaleSave = (stage: string): SaveExecutionResult => {
+        errorlog({
+          where: "ExcalidrawView.save",
+          fn: stage,
+          error: new Error(
+            `Save for ${targetFile.path} abandoned: the view switched to ${this.file?.path ?? "no file"} while saving`,
+          ),
+        });
+        new Notice(
+          `Excalidraw: the save of "${targetFile.basename}" was interrupted because another drawing was opened. ` +
+            `Neither drawing was overwritten, but the last few seconds of changes to "${targetFile.basename}" may not be saved.`,
+          15000,
+        );
+        return { status: "failed" };
+      };
+
       const shouldPersist = this.isDirty() || forcePersistence;
       executionStatus = shouldPersist ? "persisted" : "unchanged";
       if (shouldPersist) {
@@ -1140,6 +1171,10 @@ export default class ExcalidrawView
           );
         }
 
+        if (!isTargetCurrent()) {
+          return abandonStaleSave("syncElements");
+        }
+
         if (
           !this.compatibilityMode &&
           syncChanged &&
@@ -1147,6 +1182,10 @@ export default class ExcalidrawView
           !this.semaphores.windowMigrating
         ) {
           await this.loadDrawing(false, deletedElements);
+        }
+
+        if (!isTargetCurrent()) {
+          return abandonStaleSave("loadDrawing");
         }
 
         // reload() is triggered indirectly when saving by FileManager's modify
@@ -1158,6 +1197,13 @@ export default class ExcalidrawView
           deletedElements,
           saveSnapshot.sourceText,
         );
+        // Serialization (compression in a worker) is the slow step on large
+        // drawings, so this is where a file switch is most likely to land.
+        // If it did, excalidrawData may already hold the other drawing, so
+        // the generated text cannot be trusted for either file.
+        if (!isTargetCurrent()) {
+          return abandonStaleSave("prepareGetViewData");
+        }
         preparedSave = createPreparedSave(saveSnapshot, this.getViewData());
         this.saveCoordinator.observePreparedSave(preparedSave);
         const prepareAutoexportRequest = (includeOutputs: boolean) => {
@@ -1283,9 +1329,29 @@ export default class ExcalidrawView
         // received while preparing the text remains eligible to synchronize.
         this.ownWriteReloadGuard.setForWrite(suppressReloadFromOwnWrite);
         try {
+          let wroteToTarget = true;
           await this.withPersistenceWriteLease(
             preparedSave.filePath,
             async () => {
+              if (!isTargetCurrent()) {
+                // Text is complete and was generated for targetFile, but the
+                // view now shows another file. Write it to the file it belongs
+                // to explicitly instead of through TextFileView.save(), which
+                // always writes to whatever this.file is at this moment.
+                wroteToTarget = false;
+                await this.app.vault.modify(targetFile, preparedSave.text);
+                if (preparedSave.hasNonDeletedElements) {
+                  scheduleBAKAfterSuccessfulPersistence(
+                    preparedSave.filePath,
+                    preparedSave.text,
+                  );
+                }
+                return;
+              }
+              // TextFileView.save() writes getViewData(); make sure that is
+              // exactly the text prepared for this file, even if another
+              // prepareGetViewData() call ran while waiting for the lease.
+              this.preparedSaveText = preparedSave.text;
               await super.save();
               reloadIfWriteDidNotEmitModify =
                 this.lastSaveTimestamp === this.file.stat.mtime &&
@@ -1308,6 +1374,10 @@ export default class ExcalidrawView
         } catch (error: unknown) {
           this.clearOwnWriteReloadSuppression();
           throw error;
+        }
+        if (!wroteToTarget) {
+          this.clearOwnWriteReloadSuppression();
+          return { status: "persisted", preparedSave };
         }
         if (suppressReloadFromOwnWrite) {
           this.setPreventReload();
@@ -2309,22 +2379,34 @@ export default class ExcalidrawView
     //deliberately not calling super.onUnloadFile() to avoid autosave (saved in unload)
     this.invalidateSetViewDataLoad();
     await handleMarkdownImageEditorViewUnload(this);
-    let counter = 0;
-    while (
-      (this.isSaveInProgress() || this.isSynchronizing) &&
-      counter++ < 200
-    ) {
+    // Obsidian assigns the next file to this view as soon as this method
+    // returns. A save still in flight at that point would finish against the
+    // next file, so wait for it to actually finish. The old loop gave up after
+    // ~5 seconds (its counter advanced twice per iteration) and returned,
+    // which is how a slow save of a large drawing overwrote the drawing
+    // opened next. The save itself also refuses to write once the file
+    // changes, so the cap here only bounds how long the UI waits.
+    const waitStart = Date.now();
+    let warnedLong = false;
+    let warnedVeryLong = false;
+    while (this.isSaveInProgress() || this.isSynchronizing) {
       await sleep(50); //https://github.com/zsviczian/obsidian-excalidraw-plugin/issues/1988
-      if (counter++ === 15) {
+      const waited = Date.now() - waitStart;
+      if (!warnedLong && waited > 750) {
+        warnedLong = true;
         new Notice(t("SAVE_IS_TAKING_LONG"));
       }
-      if (counter === 80) {
+      if (!warnedVeryLong && waited > 4000) {
+        warnedVeryLong = true;
         new Notice(t("SAVE_IS_TAKING_VERY_LONG"));
       }
-    }
-    if (counter >= 200) {
-      new Notice("Unknown error, save is taking too long");
-      return;
+      if (waited > 60000) {
+        new Notice(
+          "Excalidraw: saving the previous drawing has taken over a minute. It will not be written into the drawing you are opening.",
+          15000,
+        );
+        break;
+      }
     }
     if (!this.semaphores.windowMigrating) {
       await this.forceSaveIfRequired();
@@ -3243,9 +3325,7 @@ export default class ExcalidrawView
               return;
             }
 
-            const drawingBAK = await getImageCache().getBAKFromCache(
-              file.path,
-            );
+            const drawingBAK = await getImageCache().getBAKFromCache(file.path);
             if (!isCurrentLoad()) {
               return;
             }
