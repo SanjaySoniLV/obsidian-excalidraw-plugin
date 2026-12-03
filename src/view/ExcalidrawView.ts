@@ -570,12 +570,14 @@ export default class ExcalidrawView
         forcesave,
         overrideEmbeddableIsEditingSelfDebounce,
         sideEffectPolicy,
+        isTargetCurrent,
       ) =>
         this.performSaveWithSideEffectPolicy(
           preventReload,
           forcesave,
           overrideEmbeddableIsEditingSelfDebounce,
           sideEffectPolicy,
+          isTargetCurrent,
         ),
       requestSave: (
         preventReload,
@@ -936,6 +938,7 @@ export default class ExcalidrawView
     forcesave: boolean,
     overrideEmbeddableIsEditingSelfDebounce: boolean,
     sideEffectPolicy: Readonly<SaveSideEffectPolicy>,
+    isTargetCurrent: () => boolean,
   ): Promise<SaveExecutionResult> {
     /*if(this.semaphores.viewunload && (this.ownerWindow !== window)) {
       return;
@@ -956,10 +959,27 @@ export default class ExcalidrawView
     if (this.semaphores.saving) {
       return { status: "skipped" };
     }
+    if (!isTargetCurrent()) {
+      return { status: "skipped" };
+    }
     this.semaphores.saving = true;
     // The view object is reused when the user opens another drawing in the same
     // tab. Everything below belongs to this file, even if this.file changes.
     const targetFile = this.file;
+    const abandonStaleSave = (stage: string): SaveExecutionResult => {
+      errorlog({
+        where: "ExcalidrawView.save",
+        fn: stage,
+        error: new Error(
+          `Save of ${targetFile.path} abandoned: the view switched to ${this.file?.path ?? "no file"}`,
+        ),
+      });
+      new Notice(
+        `The save of "${targetFile.basename}" was interrupted because another drawing was opened. No drawing was overwritten, but the latest changes to "${targetFile.basename}" may not be saved.`,
+        15000,
+      );
+      return { status: "failed" };
+    };
 
     //if there were no changes to the file super save will not save
     //and consequently main.ts modifyEventHandler will not fire
@@ -1004,6 +1024,13 @@ export default class ExcalidrawView
           );
         }
 
+        // Before serialization excalidrawData may be a mix of two drawings, so
+        // there is nothing safe to write. This also keeps loadDrawing from
+        // painting the old drawing into the new one.
+        if (!isTargetCurrent()) {
+          return abandonStaleSave("syncElements");
+        }
+
         if (
           !this.compatibilityMode &&
           syncChanged &&
@@ -1016,8 +1043,8 @@ export default class ExcalidrawView
         //reload() is triggered indirectly when saving by the modifyEventHandler in main.ts
         //prevent reload is set here to override reload when not wanted: typically when the user is editing
         //and we do not want to interrupt the flow by reloading the drawing into the canvas.
-        if (this.file !== targetFile) {
-          return { status: "skipped" };
+        if (!isTargetCurrent()) {
+          return abandonStaleSave("loadDrawing");
         }
         this.clearPreventReloadTimer();
 
@@ -1026,15 +1053,25 @@ export default class ExcalidrawView
           scene,
           deletedElements,
         );
-        if (this.file !== targetFile) {
-          // The user moved on while this was being prepared. Write to the file
-          // it came from; super.save() would write to the newly opened file.
-          // "skipped" leaves the new file's revision and dirty state alone.
+        if (!isTargetCurrent()) {
+          // The user moved on during compression. The text was assembled
+          // before that await, while the target was current, so it is complete.
+          // Write to the file it came from; super.save() would write to the
+          // newly opened file. "skipped" leaves the new file's revision and
+          // dirty state alone.
+          this.semaphores.preventReload = false;
           if (
             preparedText &&
             this.app.vault.getAbstractFileByPath(targetFile.path) === targetFile
           ) {
             await this.app.vault.modify(targetFile, preparedText);
+            if (scene?.elements?.length > 0) {
+              getImageCache().scheduleBAKToCache(
+                targetFile.path,
+                preparedText,
+                50,
+              );
+            }
           }
           return { status: "skipped" };
         }
@@ -1078,10 +1115,9 @@ export default class ExcalidrawView
         // Existing delayed view-unload workaround for ordinary close/plugin
         // teardown. Migration takes the awaited branch above instead.
         if (this.semaphores?.viewunload) {
-          await this.prepareGetViewDataFromSnapshot(scene, deletedElements);
-          const d = this.getViewData();
+          const d = preparedText;
           const plugin = this.plugin;
-          const file = this.file;
+          const file = targetFile;
           window.setTimeout(() => {
             void (async () => {
               if (!d) {
@@ -1096,10 +1132,12 @@ export default class ExcalidrawView
           return { status: "view-unload-scheduled" };
         }
 
+        // TextFileView.save() writes getViewData().
+        this.viewSaveData = preparedText;
         await super.save();
 
         //saving to backup with a delay in case application closes in the meantime, I want to avoid both save and backup corrupted.
-        if (this.file !== targetFile) {
+        if (!isTargetCurrent()) {
           return { status: "skipped" };
         }
         const path = targetFile.path;
@@ -2141,12 +2179,17 @@ export default class ExcalidrawView
         new Notice(t("SAVE_IS_TAKING_VERY_LONG"));
       } else if (waited >= 120000) {
         new Notice("The previous drawing is still saving in the background");
+        this.saveCoordinator.invalidateSaveTarget();
         return;
       }
       await sleep(50);
     }
-    if (!this.semaphores.windowMigrating) {
-      await this.forceSaveIfRequired();
+    try {
+      if (!this.semaphores.windowMigrating) {
+        await this.forceSaveIfRequired();
+      }
+    } finally {
+      this.saveCoordinator.invalidateSaveTarget();
     }
   }
 
