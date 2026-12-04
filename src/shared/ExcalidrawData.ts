@@ -1629,15 +1629,13 @@ export class ExcalidrawData {
     deletedElements: ExcalidrawElement[] = [],
   ): Promise<string> {
     const { outString, sceneJSONstring } = this.generateMDBase(deletedElements);
+    // Read before awaiting: another drawing may be loaded during compression.
+    const separator = this.textElementCommentedOut ? "" : "%%\n";
     const drawingSection = await getMarkdownDrawingSectionAsync(
       sceneJSONstring,
       this.disableCompression ? false : this.plugin.settings.compress,
     );
-    return (
-      outString +
-      (this.textElementCommentedOut ? "" : "%%\n") +
-      drawingSection
-    );
+    return outString + separator + drawingSection;
   }
 
   generateMDSync(deletedElements: ExcalidrawElement[] = []): string {

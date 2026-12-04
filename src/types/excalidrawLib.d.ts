@@ -340,4 +340,13 @@ declare namespace ExcalidrawLib {
     movedElements: ElementsMap,
   ): OrderedExcalidrawElement[];
   function getDefaultColorPalette(): [string, string, string, string, string][];
+  /**
+   * Scene-cache trade-offs, mutated in place. See the renderer's
+   * `renderCacheTuning`.
+   */
+  const renderCacheTuning: {
+    settleMs: number;
+    overviewPixelBudget: number;
+    fullRenderFastEnoughMs: number;
+  };
 }

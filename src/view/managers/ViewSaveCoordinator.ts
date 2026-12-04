@@ -1,4 +1,4 @@
-import { Notice } from "obsidian";
+import { Notice, type TFile } from "obsidian";
 import type { AppState } from "@zsviczian/excalidraw/types/excalidraw/types";
 
 import { t } from "../../lang/helpers";
@@ -60,6 +60,7 @@ export interface ViewSaveCoordinatorDependencies {
     forcesave: boolean,
     overrideEmbeddableIsEditingSelfDebounce: boolean,
     sideEffectPolicy: Readonly<SaveSideEffectPolicy>,
+    isTargetCurrent: () => boolean,
   ) => Promise<SaveExecutionResult>;
   requestSave: (
     preventReload?: boolean,
@@ -80,6 +81,11 @@ interface SaveRequest {
   overrideEmbeddableIsEditingSelfDebounce: boolean;
   sideEffectPolicy: Readonly<SaveSideEffectPolicy>;
   revision: number;
+  /** File the request was made for. The object, not the path, so that a rename
+   * does not drop the request. */
+  targetFile: TFile | null;
+  /** Distinguishes two visits to the same file within one view. */
+  targetGeneration: number;
 }
 
 /**
@@ -97,6 +103,7 @@ export class ViewSaveCoordinator {
   private currentRevision = 0;
   private savedRevision = 0;
   private activeSaveRevision: number | null = null;
+  private targetGeneration = 0;
   private pendingSaveRequest: SaveRequest | null = null;
   private saveLoopPromise: Promise<SaveExecutionResult> | null = null;
 
@@ -117,7 +124,33 @@ export class ViewSaveCoordinator {
       overrideEmbeddableIsEditingSelfDebounce,
       sideEffectPolicy: DIRECT_SAVE_SIDE_EFFECT_POLICY,
       revision: this.currentRevision,
+      ...this.currentTarget(),
     });
+  }
+
+  /** Marks every save requested so far as belonging to the file being left. */
+  public invalidateSaveTarget(): void {
+    this.targetGeneration += 1;
+  }
+
+  private currentTarget(): Pick<
+    SaveRequest,
+    "targetFile" | "targetGeneration"
+  > {
+    return {
+      targetFile: this.view.file,
+      targetGeneration: this.targetGeneration,
+    };
+  }
+
+  private isTargetCurrent(
+    target: Pick<SaveRequest, "targetFile" | "targetGeneration">,
+  ): boolean {
+    return (
+      target.targetFile !== null &&
+      target.targetFile === this.view.file &&
+      target.targetGeneration === this.targetGeneration
+    );
   }
 
   private enqueueSave(request: SaveRequest): Promise<SaveExecutionResult> {
@@ -148,6 +181,13 @@ export class ViewSaveCoordinator {
     current: SaveRequest,
     incoming: SaveRequest,
   ): SaveRequest {
+    if (
+      current.targetFile !== incoming.targetFile ||
+      current.targetGeneration !== incoming.targetGeneration
+    ) {
+      // The older request is for a file this view has left.
+      return incoming;
+    }
     const selected =
       current.forcesave && !incoming.forcesave ? current : incoming;
     return {
@@ -178,6 +218,11 @@ export class ViewSaveCoordinator {
       ) {
         continue;
       }
+      if (!this.isTargetCurrent(request)) {
+        // Running this would serialize whatever the view shows now.
+        latestResult = { status: "skipped" };
+        continue;
+      }
       this.activeSaveRevision = request.revision;
       try {
         const result = await this.dependencies.performSave(
@@ -185,6 +230,7 @@ export class ViewSaveCoordinator {
           request.forcesave,
           request.overrideEmbeddableIsEditingSelfDebounce,
           request.sideEffectPolicy,
+          () => this.isTargetCurrent(request),
         );
         this.completeSaveRevision(request, result);
         latestResult = result;
@@ -219,6 +265,7 @@ export class ViewSaveCoordinator {
       overrideEmbeddableIsEditingSelfDebounce: false,
       sideEffectPolicy: DIRECT_SAVE_SIDE_EFFECT_POLICY,
       revision: this.currentRevision,
+      ...this.currentTarget(),
     };
     this.pendingSaveRequest = this.pendingSaveRequest
       ? this.mergeSaveRequests(this.pendingSaveRequest, request)
@@ -289,6 +336,7 @@ export class ViewSaveCoordinator {
           triggerAutoexport: policy.triggerAutoexport,
         },
         revision: this.currentRevision,
+        ...this.currentTarget(),
       });
       if (
         this.view.semaphores.windowMigrating ||
@@ -375,6 +423,7 @@ export class ViewSaveCoordinator {
       overrideEmbeddableIsEditingSelfDebounce: true,
       sideEffectPolicy: DIRECT_SAVE_SIDE_EFFECT_POLICY,
       revision: this.currentRevision,
+      ...this.currentTarget(),
     });
   }
 
@@ -417,9 +466,20 @@ export class ViewSaveCoordinator {
           if (this.view.excalidrawAPI) {
             this.view.semaphores.autosaving = true;
             // Preserve the non-blocking save used to avoid lag on large files.
-            void this.dependencies
-              .requestSave()
-              .then(() => (this.view.semaphores.autosaving = false));
+            // Reset on rejection too, or one failed save stops all autosaves.
+            void this.dependencies.requestSave().then(
+              () => {
+                this.view.semaphores.autosaving = false;
+              },
+              (error: unknown) => {
+                this.view.semaphores.autosaving = false;
+                errorlog({
+                  where: "ViewSaveCoordinator.setupAutosaveTimer",
+                  fn: "requestSave",
+                  error,
+                });
+              },
+            );
           }
           this.autosaveTimer = window.setTimeout(
             timer,

@@ -1,4 +1,8 @@
 import { ExcalidrawExtrasGateway } from "../utils/ExcalidrawExtrasGateway";
+import { ExcalidrawLib } from "../types/excalidrawLib";
+
+// Assigned at bundle scope by rollup's intro and populated by PackageManager.
+declare let excalidrawLib: typeof ExcalidrawLib;
 import {
   TFile,
   Plugin,
@@ -170,6 +174,7 @@ export default class ExcalidrawPlugin extends Plugin {
   private viewMigrationHandoffManager: ViewMigrationHandoffManager;
   private viewMigrationPersistenceHandoffManager: ViewMigrationPersistenceHandoffManager;
   public stencilLibraryManager: StencilLibraryManager;
+  private renderCacheStatusEl: HTMLElement | null = null;
   public eaInstances = new WeakArray<ExcalidrawAutomate>();
   public fourthFontLoaded: boolean = false;
   public excalidrawConfig: ExcalidrawConfig;
@@ -413,6 +418,72 @@ export default class ExcalidrawPlugin extends Plugin {
     this.settingsReady = true;
   }
 
+  /**
+   * Pushes the render-cache settings into the renderer.
+   *
+   * The renderer reads every one of these at the point of use, so this can be
+   * called at any time; changing the overview's pixel budget discards the
+   * cache, since its resolution is fixed when it is built.
+   *
+   * Safe before Excalidraw has loaded -- the defaults compiled into the
+   * renderer match the setting defaults, so a missed call changes nothing.
+   */
+  public applyRenderCacheTuning() {
+    const tuning = excalidrawLib?.renderCacheTuning;
+    if (!tuning) {
+      return;
+    }
+    const settings = this.settings;
+    tuning.settleMs = settings.renderCacheSettleMs;
+    tuning.overviewPixelBudget =
+      settings.renderCacheOverviewMegapixels * 1_000_000;
+    tuning.fullRenderFastEnoughMs = settings.renderCacheFullRenderMs;
+  }
+
+  /**
+   * Reports the renderer's cache state in the status bar while an Excalidraw
+   * view is active: how much of the whole-drawing overview is built, how many
+   * full-resolution tiles are held, and how much of the current view is drawn
+   * from them rather than from the overview.
+   */
+  private setupRenderCacheStatus() {
+    this.renderCacheStatusEl = this.addStatusBarItem();
+    this.renderCacheStatusEl.addClass("excalidraw-render-cache-status");
+    this.registerInterval(
+      window.setInterval(() => this.updateRenderCacheStatus(), 500),
+    );
+  }
+
+  private updateRenderCacheStatus() {
+    const statusEl = this.renderCacheStatusEl;
+    if (!statusEl) {
+      return;
+    }
+    const view = this.app.workspace.getActiveViewOfType(ExcalidrawView);
+    const viewWindow = view?.containerEl?.ownerDocument?.defaultView as any;
+    const cache = viewWindow?.__exRenderStats?.cache;
+    if (!view || !cache) {
+      statusEl.setText("");
+      statusEl.ariaLabel = null;
+      return;
+    }
+
+    const overview =
+      cache.overview === "ready"
+        ? "overview ready"
+        : cache.overview === "building"
+        ? `overview ${cache.overviewPercent}%`
+        : "overview off";
+
+    statusEl.setText(
+      `🖌 ${overview} · ${cache.coveragePercent}% covered · ${cache.fullRenderCostMs}ms`,
+    );
+    statusEl.ariaLabel = `Excalidraw render cache
+Overview: ${cache.overviewPercent}% built, ${cache.overviewMegabytes}MB
+Last moving frame drawn ${cache.coveragePercent}% from the overview
+Full render costs ${cache.fullRenderCostMs}ms on this drawing`;
+  }
+
   private async onloadOnLayoutReady() {
     this.loadTimestamp = Date.now();
     this.startupTimer.reset(this.loadTimestamp);
@@ -432,6 +503,9 @@ export default class ExcalidrawPlugin extends Plugin {
     this.monkeyPatchManager = new MonkeyPatchManager(this);
     this.commandManager = new CommandManager(this);
     this.stencilLibraryManager = new StencilLibraryManager(this);
+    this.setupRenderCacheStatus();
+    // After PackageManager, which is what loads Excalidraw.
+    this.applyRenderCacheTuning();
 
     try {
       initCompressionWorker();
